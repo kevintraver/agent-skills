@@ -9,6 +9,7 @@ of caches, local AI models, container images, and dependency folders.
 - [Ground rules](#ground-rules)
 - [Measure](#measure)
 - [Usual suspects](#usual-suspects)
+- [Find non-JS build output with npkill](#find-non-js-build-output-with-npkill)
 - [Find the active model before deleting others](#find-the-active-model-before-deleting-others)
 - [App caches](#app-caches)
 - [Never delete](#never-delete)
@@ -95,7 +96,7 @@ only the blocks it doesn't share. Don't promise freed space for clones.
 | Hugging Face (`~/.cache/huggingface`) | `hf cache ls` | Preview `hf cache rm <id> --dry-run`; after approval, `hf cache rm <id> --yes` | Use the exact IDs and cache directory reviewed. Let the CLI manage snapshot/blob references. |
 | Other `~/.cache` | `du -xhd1 ~/.cache` | Delete folders of tools no longer used | Training outputs here are not re-downloadable. |
 | JS folders and package caches | — | See `SKILL.md` | — |
-| Non-JS build output in projects (`.build`, `build`, `.venv`/`venv`, `target`, `Pods`, `.gradle`, `DerivedData`) | `find <root> -maxdepth 4 -type d \( -name .build -o -name build -o -name .venv -o -name venv -o -name target -o -name Pods -o -name .gradle -o -name DerivedData \) -prune -print`, then `du -sh` each | `rm -rf` the approved folders | Check each per the ground rules: `pgrep -fl "<folder>/"` (apps often run from `build`), `git ls-files <folder>`, no `.xcarchive`, `dmg`, or `export` release output, and a manifest for the right tool (`uv.lock`/`pyproject.toml` → `uv sync`, `poetry.lock` → `poetry install`). A venv with no manifest can't be rebuilt; save `uv pip freeze` first. |
+| Non-JS build output in projects (`.venv`, Rust/Maven `target`, Gradle `build` and `.gradle`, SwiftPM `.build`, `__pycache__`, `.terraform`, `vendor`, Unity `Library`, …) | [npkill](#find-non-js-build-output-with-npkill) per project root; for `Pods` and in-project `DerivedData`, which npkill doesn't know, `find <root> -maxdepth 4 -type d \( -name Pods -o -name DerivedData \) -prune -print`, then `du -sh` each | `rm -rf` the approved folders, never npkill's `--delete-all` | Check each per the ground rules: `pgrep -fl "<folder>/"` (apps often run from `build`), `git ls-files <folder>`, no `.xcarchive`, `dmg`, or `export` release output, and a manifest for the right tool (`uv.lock`/`pyproject.toml` → `uv sync`, `poetry.lock` → `poetry install`). A venv with no manifest can't be rebuilt; save `uv pip freeze` first. |
 | Local VMs | The VM tool's list command; read any notes (`HANDOFF.md`, README) in its data folder | The tool's own delete command, not `rm` | Needs a full rebuild to come back. Clones share disk with their base (see `du` and APFS clones), so `du` overstates what deleting one frees. Check for a skill that manages the VMs first. |
 | Toolchains and SDKs an app downloads (board cores, SDKs, compilers) | `du -xhd1` on the app's data folder | The downloaded packages and any staging or installer folder | Quit the app first (`pgrep -fli <app>`). Keep its config, inventory, and index files. Restore through the app's package manager. |
 | mise download cache (`mise cache path`) | `du -sh "$(mise cache path)"`, `mise cache prune --dry-run` | `mise cache prune` (files older than `cache_prune_age`) or `mise cache clear` (everything) | Separate from `mise prune`, which removes unused runtimes. |
@@ -124,6 +125,44 @@ and removal. Check `hf cache --help` for the installed version before use.
 See the [official CLI guide](https://huggingface.co/docs/huggingface_hub/guides/cli#hf-cache)
 and [cache layout](https://huggingface.co/docs/huggingface_hub/en/guides/manage-cache):
 repository snapshots reference blobs within their repository cache directory.
+
+## Find non-JS build output with npkill
+
+[npkill](https://github.com/voidcosmos/npkill) knows which folders each
+ecosystem regenerates and checks context, so `target` only counts next to
+`Cargo.toml`, `pom.xml` or `build.sbt`, and `.venv` only with a `pyvenv.cfg`.
+Use it to find candidates only; JS folders stay with `clean-node`. Run it on
+`~/Code` and the project folders directly under `~`, never `~` or `-f`. The
+[main workflow](../SKILL.md#workflow)'s root finder looks for `package.json`,
+so it misses Rust- or Python-only folders:
+
+```bash
+npx -y npkill@1.0.0 -d <root> --json \
+  -p python,java,android,dotnet,rust,elixir,haskell,scala,cpp,unity,unreal,godot,clojure,elm,php,dart,swift,zig,terraform \
+  | jq -r '.results | map(select(.size >= 10485760)) | sort_by(-.size)[]
+      | "\(.size / 1048576 | floor) MB\t\(.projectModificationTime / 1000 | strftime("%Y-%m-%d"))\t\(.path)"'
+```
+
+Each line shows size, the project's last edit, and the path. The 10 MB floor
+hides noise: the `cpp` profile lists every `CMakeFiles` folder, so one
+firmware build (ESPHome, ESP-IDF) adds dozens of sub-megabyte entries.
+
+- Read-only without `--delete-all`. Never add `--delete-all`/`-D`: it skips
+  the ground-rule checks.
+- Doesn't check Git: still run `git ls-files <folder>` on each result.
+  `vendor` and `build` are sometimes committed.
+- `projectModificationTime` is the newest file in the project, in
+  milliseconds since the epoch: a better activity hint than a folder's mtime.
+  `--older-than N` filters on it.
+- It hides results it flags as sensitive (inside `~/Library`, `~/.config`,
+  `.app` bundles, or top-level hidden folders in `~`); don't add `--include-sensitive`.
+- It never descends into `.git`, `node_modules`, `.venv`, `.cache`, or version
+  manager folders (`.rustup`, `.pyenv`, `.nvm`, …).
+- Flag the costly ones: Unity `Library` reimports every asset, Godot `.godot`
+  holds editor state and export credentials, and `.terraform` needs
+  `terraform init` and resets the selected workspace.
+- The version is pinned because profiles change between releases; run
+  `npx -y npkill@<version> -p` to list a newer one's profiles before bumping it.
 
 ## Find the active model before deleting others
 
