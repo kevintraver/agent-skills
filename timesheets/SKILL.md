@@ -134,7 +134,7 @@ Use the bundled script rather than `mv`:
 python3 <skill>/scripts/archive.py /path/to/Timesheets/<Client>
 ```
 
-It moves every CSV in the client root into `submitted/`. The same `week-of-*.csv` name can already exist there when a week spans two invoices: billed Mon–Tue on one, then Wed–Fri on the next. A plain `mv` would silently destroy the already-billed entries, so the script merges the two files by date instead. Tell the user about any merges it reports.
+It moves every CSV in the client root into `submitted/`, including a newer period that hasn't been invoiced yet. If one has already started (the `ASK:` case above), move only the submitted file into `submitted/` by hand, or put the newer file back in the client root right after the script runs. The same `week-of-*.csv` name can already exist there when a week spans two invoices: billed Mon–Tue on one, then Wed–Fri on the next. A plain `mv` would silently destroy the already-billed entries, so the script merges the two files by date instead. Tell the user about any merges it reports.
 
 ## Answering "what's unbilled?"
 
