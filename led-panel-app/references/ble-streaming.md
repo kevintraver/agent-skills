@@ -4,7 +4,9 @@ How to drive a 96x16 iPixel Color panel smoothly from a Chromium browser using d
 
 ## Why differential `05 01` beats raw `00 00` frames
 
-A raw `00 00` RGB frame is `4,617 B` per update (`96 * 16 * 3` plus a 9-byte header). Over BLE, full frames bottleneck below 5 FPS and saturate TX queues.
+A raw `00 00` RGB frame is `4,617 B` per update (`96 * 16 * 3` plus a 9-byte header) and remains untested in browser streaming apps. Over BLE, shipping full frames on every tick is far heavier than updating only changed pixels.
+
+On macOS, a single `writeValueWithResponse` packet takes about **35 to 80 ms**, so **2 to 4 packets per frame** yields a practical **7 to 15 FPS** live budget.
 
 Differential `05 01` streaming compares two `Uint32Array(1536)` buffers (`targetGrid` and `sentGrid`), emits only changed pixels, and groups pixels that share an exact 24-bit `0xRRGGBB` color into one packet:
 
@@ -78,4 +80,5 @@ BLE throughput scales with **unique colors per changed frame**, not total lit pi
 
 - Quantize gradients to a small fixed palette (4 to 8 shades) instead of continuous 24-bit fades. Two pixels of `#ff1020` and `#ff1021` split into two separate BLE packets.
 - Keep backgrounds static or dark during fast motion; every flickering background pixel multiplies packet count.
-- Target `<= 6` packets per frame (`<= 150` changed pixels) to stay in the 10 to 15 FPS range.
+- Target `2` to `6` packets per frame (`<= 150` changed pixels) to stay in the 7 to 15 FPS range.
+- For symmetric visuals such as kaleidoscopes, test the `05 01` hardware mirror options (`opt = 1` horizontal mirror, `opt = 2` vertical mirror) to cut packet counts when drawing mirrored points (verify behavior on hardware before mixing with differential erasures).

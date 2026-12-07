@@ -13,7 +13,8 @@ Verified against physical 96x16 flexible RGB LED panels (`LED_BLE_*`, iPixel Col
 | Item | Value |
 | --- | --- |
 | Protocol family | `iPixel Color` (not `iDotMatrix`) |
-| BLE SoC | Zhuhai Jieli (JL) BLE SoC; no standard `0x180a` Device Information service |
+| Physical build and power | Thin flexible silicone strip; 5 V over USB-C (power only, no USB data); ~5 W typical, ~15 W max estimate |
+| Radio and pairing | BLE only (no Wi-Fi); Zhuhai Jieli (JL) BLE SoC; no standard `0x180a` Device Information service; no OS pairing or password; BLE name cannot be changed; stops advertising while any central is connected |
 | Display service UUID | `000000fa-0000-1000-8000-00805f9b34fb` |
 | Write characteristic (`fa02`) | `0000fa02-0000-1000-8000-00805f9b34fb` (supports write and write-without-response) |
 | Notify characteristic (`fa03`) | `0000fa03-0000-1000-8000-00805f9b34fb` |
@@ -48,7 +49,7 @@ The official app sends three frames after connecting:
 | Exit current mode | `04 00 01 01` | Leaves active mode without erasing slots |
 | DIY mode | `05 00 04 01 <mode>` | `0` = exit and restore previous; `1` = enter and clear; `2` = exit and keep shown; `3` = enter without clearing |
 | DIY pixel batch | `<len_lo> <len_hi> 05 01 <opt> <R> <G> <B> <x0> <y0> ...` | No CRC. `opt`: `0` normal, `1` H-mirror, `2` V-mirror, `3` shift, `4` erase. Protocol allows up to 123 points; cap at **80 points** (`168 B`) on macOS (`MTU - 3 = 182 B`) |
-| Raw live RGB frame | `<len_lo> <len_hi> 00 00 <opt> <frameSize u32 LE> <RGB...>` | No CRC, no slot. `4,608 B` payload (`96 * 16 * 3`). Too heavy for smooth BLE compared to `05 01` diffs |
+| Raw live RGB frame | `<len_lo> <len_hi> 00 00 <opt> <frameSize u32 LE> <RGB...>` | No CRC, no slot. `4,608 B` payload (`96 * 16 * 3`). Documented in protocol sources, untested in browser streaming apps |
 | Clock mode | `0B 00 06 01 <style> <24h> <showDate> <year> <month> <day> <dow>` | Valid styles on 96x16: `1..8`. Style `0` is ignored |
 | On or off schedule | `09 00 11 80 <on:1 or off:0> <slot> <days_mask> <hour> <min>` | `days_mask` bits: `0x01` set, Mon `0x02`..Fri `0x20`, Sun `0x40`, Sat `0x80` (`0xFF` daily). Expected ACK: `05 00 11 80 01` or `00` (some units send no reply) |
 | Countdown timer | `07 00 0D 80 <flag> <min> <sec>` | Distinct from stopwatch |

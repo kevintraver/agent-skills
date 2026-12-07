@@ -8,7 +8,8 @@ A 96x16 matrix is an ultra-wide 6:1 strip with only 16 vertical pixels. Designs 
 
 - **Respect the brightness floor (`R + G + B > 30`).** Standard GIF tooling crushes colors with `R + G + B <= 24` to black, and dark sums up to `30` read black on tested panels. Reserve `0x000000` for off pixels, keep intentional dark tones (night sky, shadows, subtle backgrounds) above `R + G + B > 30`, and call `enforceBrightnessFloor()` from [assets/ble/protocol.ts](../assets/ble/protocol.ts) in your renderer or palette builder (it crushes `<= 24` to `0` and lifts `25..30` up to `31`).
 - **Separate foreground and background by luminance.** High contrast matters more than subtle hue shifts. Bright saturated silhouettes on dark (`0x000000` or deep navy) backgrounds read cleanly across a room.
-- **Avoid 1 px dark details on bright fills.** Adjacent bright LEDs bloom into each other physically. Dark details need strong contrast and 1 to 2 px of breathing room.
+- **No hardware gamma correction or color-order setting.** RGB values go straight to the LEDs linearly as sent.
+- **Avoid 1 px dark details on bright fills, and thicken diagonal joints.** Adjacent bright LEDs bloom into each other physically (so dark details need 1 to 2 px of breathing room), while a 1 px diagonal gap makes thin shapes look broken (add a 1 px joint pixel at diagonals).
 - **Use small discrete palettes for live BLE.** Limiting a live effect to 4 to 12 exact RGB values keeps `05 01` packet counts small and prevents unintentional color drift.
 - **Test with an LED-dot preview, not flat squares.** Render each logical pixel as a circular diode with a dark bezel gap and subtle bloom so you catch contrast and legibility bugs before touching hardware.
 
