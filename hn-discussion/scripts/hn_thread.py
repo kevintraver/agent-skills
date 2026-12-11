@@ -10,11 +10,14 @@ one per line, indented two spaces per reply depth.
 
 import argparse
 import html
+import http.client
 import json
+import math
 import re
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -34,7 +37,9 @@ def get_json(url, attempts=3):
         try:
             with urllib.request.urlopen(url, timeout=20) as resp:
                 return json.load(resp)
-        except OSError:
+        except (OSError, http.client.HTTPException, json.JSONDecodeError) as exc:
+            if isinstance(exc, urllib.error.HTTPError) and 400 <= exc.code < 500 and exc.code not in (408, 429):
+                raise
             if attempt == attempts - 1:
                 raise
             time.sleep(1 + attempt)
@@ -42,6 +47,30 @@ def get_json(url, attempts=3):
 
 def item(item_id):
     return get_json(f"{FIREBASE}/item/{item_id}.json")
+
+
+def required_item(item_id):
+    result = item(item_id) or item(item_id)
+    if not result:
+        sys.exit(f"Incomplete thread: HN item {item_id} is unavailable.")
+    return result
+
+
+def resolve_story(item_id):
+    story = item(item_id)
+    seen = set()
+    while story and story.get("type") == "comment":
+        if story["id"] in seen or not story.get("parent"):
+            sys.exit(f"Cannot resolve HN comment {item_id} to a story.")
+        seen.add(story["id"])
+        story = required_item(story["parent"])
+    if not story or story.get("deleted"):
+        sys.exit(f"HN item not found: {item_id}")
+    if story.get("type") not in ("story", "poll"):
+        sys.exit("Expected an HN story or poll. Please provide the discussion link.")
+    if seen:
+        print(f"Resolved comment {item_id} to https://news.ycombinator.com/item?id={story['id']}", file=sys.stderr)
+    return story
 
 
 def algolia_counts(cutoff):
@@ -60,7 +89,10 @@ def algolia_counts(cutoff):
         counts |= {int(h["objectID"]): h.get("num_comments") or 0 for h in hits}
         if len(hits) < ALGOLIA_MAX_HITS:
             return counts
-        before = min(h["created_at_i"] for h in hits)
+        oldest = min(h["created_at_i"] for h in hits)
+        if oldest == before:
+            sys.exit("HN Search pagination stalled. Cannot rank stories reliably.")
+        before = oldest
 
 
 def candidate_ids(cutoff, top):
@@ -96,7 +128,7 @@ def normalize_title(title):
 def search_title(title):
     """Prefer an exact title match among HN Search's top 50, else its top result."""
     query = urllib.parse.urlencode(
-        {"query": title, "tags": "story", "restrictSearchableAttributes": "title", "hitsPerPage": 50}
+        {"query": title, "tags": "(story,poll)", "restrictSearchableAttributes": "title", "hitsPerPage": 50}
     )
     hits = [
         h
@@ -146,7 +178,7 @@ def clean(text):
     for i, part in enumerate(parts):
         if i % 2:
             code = html.unescape(re.sub(r"<[^>]+>", "", part)).strip("\n")
-            out.append("`" + " ⏎ ".join(line.rstrip() for line in code.split("\n")) + "`")
+            out.append("`" + " ⏎ ".join(line.rstrip() for line in code.splitlines()) + "`")
         else:
             out.append(clean_inline(part))
     return " ".join(p for p in out if p)
@@ -157,10 +189,9 @@ def fetch_tree(pool, root):
     frontier = root.get("kids", [])
     while frontier:
         nxt = []
-        for it in pool.map(item, frontier):
-            if it:
-                tree[it["id"]] = it
-                nxt += it.get("kids", [])
+        for it in pool.map(required_item, frontier):
+            tree[it["id"]] = it
+            nxt += it.get("kids", [])
         frontier = nxt
     return tree
 
@@ -169,9 +200,7 @@ def flatten(tree, kids, depth):
     """Return (lines, live_count). Gone comments with live replies become placeholders."""
     lines, live = [], 0
     for kid in kids:
-        it = tree.get(kid)
-        if not it:
-            continue
+        it = tree[kid]
         replies, reply_live = flatten(tree, it.get("kids", []), depth + 1)
         indent = "  " * depth
         if it.get("deleted"):
@@ -181,7 +210,7 @@ def flatten(tree, kids, depth):
             if replies:
                 lines.append(f"{indent}[flagged #{it['id']}]")
         else:
-            lines.append(f"{indent}[{it.get('by')} #{it['id']}] {clean(it.get('text', ''))}")
+            lines.append(f"{indent}[{it.get('by')} #{it['id']}] {clean(it.get('text') or '')}")
             live += 1
         lines += replies
         live += reply_live
@@ -200,13 +229,14 @@ def main():
     if args.title and not target:
         ap.error("--title needs a STORY title")
 
+    if not math.isfinite(args.hours) or args.hours <= 0 or args.top <= 0:
+        ap.error("--hours and --top must be positive and finite")
+
     with ThreadPoolExecutor(40) as pool:
         top = []
         if target:
             story_id = None if args.title else extract_id(target)
-            story = item(search_title(target) if story_id is None else story_id)
-            if not story:
-                sys.exit(f"HN item not found: {target}")
+            story = resolve_story(search_title(target) if story_id is None else story_id)
         else:
             cutoff = time.time() - args.hours * 3600
             items = pool.map(item, candidate_ids(cutoff, args.top))
@@ -216,23 +246,41 @@ def main():
                 if s
                 and s.get("type") in ("story", "poll")
                 and not s.get("dead")
+                and not s.get("deleted")
                 and s.get("time", 0) >= cutoff
             ]
-            stories.sort(key=lambda s: -(s.get("descendants") or 0))
+            if not stories:
+                sys.exit("No live HN stories in this window. Try a larger --hours value.")
+            stories.sort(key=lambda s: (s.get("descendants") or 0, s["id"]), reverse=True)
             top = [story_summary(s) for s in stories[: args.top]]
             story = stories[0]
 
+        selected = story_summary(story)
+        selected["text"] = clean(story.get("text") or "")
+        selected["dead"] = bool(story.get("dead"))
+        if story.get("type") == "poll":
+            selected["options"] = [
+                {"text": clean(part.get("text") or ""), "votes": part.get("score")}
+                for part in pool.map(required_item, story.get("parts", []))
+                if not part.get("deleted") and not part.get("dead")
+            ]
         tree = fetch_tree(pool, story)
 
     lines, live = flatten(tree, story.get("kids", []), 0)
-    out = args.out or Path(tempfile.mkstemp(prefix=f"hn-{story['id']}-", suffix=".txt")[1])
-    out.write_text("\n".join(lines) + "\n")
+    if args.out:
+        out = args.out.open("w", encoding="utf-8")
+    else:
+        out = tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", prefix=f"hn-{story['id']}-", suffix=".txt", delete=False
+        )
+    with out:
+        out.writelines(line + "\n" for line in lines)
 
     print(
         json.dumps(
             {
-                "story": story_summary(story),
-                "comments_file": str(out),
+                "story": selected,
+                "comments_file": str(Path(out.name).resolve()),
                 "file_lines": len(lines),
                 "live_comments": live,
                 "deleted_or_dead": len(tree) - live,

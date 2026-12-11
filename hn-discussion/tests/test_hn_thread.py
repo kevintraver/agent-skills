@@ -1,6 +1,8 @@
 import contextlib
 import importlib.util
 import io
+import json
+import tempfile
 from pathlib import Path
 import unittest
 from unittest import mock
@@ -42,7 +44,7 @@ class SearchTitleTests(unittest.TestCase):
         def fake_get_json(url):
             params = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
             self.assertEqual(params["query"], [title])
-            self.assertEqual(params["tags"], ["story"])
+            self.assertEqual(params["tags"], ["(story,poll)"])
             self.assertEqual(params["restrictSearchableAttributes"], ["title"])
             return {"hits": hits}
 
@@ -105,6 +107,34 @@ def tree_of(*roots):
     for r in roots:
         add(r)
     return tree, [r[0]["id"] for r in roots]
+
+
+class DiscussionTests(unittest.TestCase):
+    def test_comment_link_keeps_flagged_poll_context_and_live_replies(self):
+        items = {
+            1: {"id": 1, "type": "poll", "time": 1, "dead": True, "text": "A &amp; B?",
+                "parts": [2], "kids": [3]},
+            2: {"id": 2, "text": "Both", "score": 7},
+            3: {"id": 3, "type": "comment", "parent": 1, "deleted": True, "kids": [4]},
+            4: {"id": 4, "type": "comment", "parent": 3, "by": "reader", "text": "Why?"},
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "thread.txt"
+            with mock.patch.object(hn, "item", items.get), mock.patch.object(
+                hn.sys, "argv", ["hn_thread", "4", "--out", str(path)]
+            ), contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()):
+                hn.main()
+            result = json.loads(output.getvalue())
+            self.assertEqual(result["story"]["text"], "A & B?")
+            self.assertTrue(result["story"]["dead"])
+            self.assertEqual(result["story"]["options"], [{"text": "Both", "votes": 7}])
+            self.assertEqual(result["live_comments"], 1)
+            self.assertEqual(path.read_text().splitlines(), ["[deleted #3]", "  [reader #4] Why?"])
+
+    def test_missing_reply_retries_then_fails_without_partial_tree(self):
+        with hn.ThreadPoolExecutor(1) as pool, mock.patch.object(hn, "item", side_effect=[None, None]):
+            with self.assertRaisesRegex(SystemExit, "Incomplete thread.*42"):
+                hn.fetch_tree(pool, {"kids": [42]})
 
 
 class FlattenTests(unittest.TestCase):
